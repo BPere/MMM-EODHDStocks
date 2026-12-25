@@ -1,4 +1,4 @@
-/* global Module, Log, config */
+/* global Module, config */
 
 Module.register("MMM-EODHDStocks", {
   defaults: {
@@ -26,14 +26,15 @@ Module.register("MMM-EODHDStocks", {
   },
 
   start() {
-    this.updates = {};
+    this.updates = Object.create(null);
     this.requestedRates = new Set();
+    this.totalCurrency = this.code(this.config.totalCurrency) || this.defaults.totalCurrency;
     this.stocks = this.config.stocks.map((stock) => {
       // Also accepts the EODHD notation with the exchange behind it, such as MRNA.US
-      const [, isin, suffix] = String(stock.isin ?? "").trim().toUpperCase().match(/^(.*?)(?:\.([^.]*))?$/);
-      const exchange = String(stock.exchange ?? suffix ?? "").trim().toUpperCase();
-      const currency = String(stock.currency ?? "").trim().toUpperCase();
-      const purchaseCurrency = String(stock.purchaseCurrency ?? "").trim().toUpperCase();
+      const [, isin, suffix] = this.code(stock.isin).match(/^(.*?)(?:\.([^.]*))?$/);
+      const exchange = this.code(stock.exchange ?? suffix);
+      const currency = this.code(stock.currency);
+      const purchaseCurrency = this.code(stock.purchaseCurrency);
       return { ...stock, isin, exchange, currency, purchaseCurrency, key: exchange ? `${isin}@${exchange}` : isin };
     }).filter((stock) => stock.isin);
 
@@ -42,7 +43,7 @@ Module.register("MMM-EODHDStocks", {
       key,
       isin,
       exchange,
-      updatesPerDay: this.validRate(updatesPerDay ?? this.config.updatesPerDay)
+      updatesPerDay: updatesPerDay ?? this.config.updatesPerDay
     })));
   },
 
@@ -50,10 +51,9 @@ Module.register("MMM-EODHDStocks", {
     this.sendSocketNotification("STOCKS_REGISTER", { apiKey: this.config.apiKey, stocks });
   },
 
-  validRate(value) {
-    if (Number.isFinite(value) && value > 0) return value;
-    Log.warn(`${this.name}: updatesPerDay must be a number above 0, using ${this.defaults.updatesPerDay}`);
-    return this.defaults.updatesPerDay;
+  /** ISINs, exchanges and currencies are always in capitals. */
+  code(value) {
+    return String(value ?? "").trim().toUpperCase();
   },
 
   socketNotificationReceived(notification, payload) {
@@ -80,64 +80,67 @@ Module.register("MMM-EODHDStocks", {
   },
 
   stockElement(stock) {
+    const { showName, showPrice, showValue } = this.config;
     const { listing } = this.updates[stock.key] ?? {};
     const name = stock.name || listing?.name || stock.isin;
     const currency = stock.currency || listing?.currency;
     const { value: price, failed } = this.priceIn(stock, currency);
-    const element = this.line("eodhdstocks-stock");
+    const className = "eodhdstocks-stock";
+    // An error only replaces the price when there is no earlier one to fall back on
+    if (price === undefined) return this.messageRow(className, failed ? "NO_DATA" : "LOADING", name);
 
-    // An error only shows when there is no earlier price to fall back on
-    if (price === undefined) {
-      element.append(this.line("dimmed small", this.translate(failed ? "NO_DATA" : "LOADING", { name })));
-      return element;
-    }
-
-    const first = this.line("eodhdstocks-price");
-    if (this.config.showName) first.append(this.span("", name));
-    if (this.config.showPrice) {
-      first.append(this.span("bright", this.money(price, currency)));
-    }
-    if (this.config.showValue && stock.quantity > 0) {
+    const spans = [];
+    if (showName) spans.push(this.span("", name));
+    if (showPrice) spans.push(this.span("bright", this.money(price, currency)));
+    if (showValue && stock.quantity > 0) {
       const value = this.money(price * stock.quantity, currency);
-      first.append(this.config.showPrice ? this.span("", `/ ${value}`) : this.span("bright", value));
+      spans.push(showPrice ? this.span("", `/ ${value}`) : this.span("bright", value));
     }
-    if (first.children.length) element.append(first);
-
-    const { showProfit, showPercentage } = this.config;
     const result = this.positions().includes(stock) ? this.result([stock], currency) : {};
-    if (result.value !== undefined && (showProfit || showPercentage)) {
-      element.append(this.resultElement(result, currency, showProfit, showPercentage));
-    }
-    return element;
+    return this.row(className, spans, result, currency, this.sources(stock, currency));
   },
 
   totalElement() {
-    const { showValue, showProfit, showPercentage, totalCurrency } = this.config;
-    if (!this.totalEnabled() || !this.positions().length) return null;
+    const positions = this.positions();
+    if (!this.totalEnabled() || !positions.length) return null;
 
+    const currency = this.totalCurrency;
     const name = this.config.totalName || this.translate("TOTAL");
-    const element = this.line("eodhdstocks-stock eodhdstocks-total");
-    const total = this.result(this.positions(), totalCurrency);
+    const total = this.result(positions, currency);
+    const className = "eodhdstocks-stock eodhdstocks-total";
     // A total without all positions would be misleading
-    if (total.value === undefined) {
-      const text = this.translate(total.failed ? "NO_TOTAL" : "LOADING", { name });
-      element.append(this.line("dimmed small", text));
-      return element;
-    }
-    const first = this.line("eodhdstocks-price");
-    first.append(this.span("", name));
-    if (showValue) first.append(this.span("bright", this.money(total.current, totalCurrency)));
-    element.append(first);
-    if (showProfit || showPercentage) {
-      element.append(this.resultElement(total, totalCurrency, showProfit, showPercentage));
-    }
+    if (total.value === undefined) return this.messageRow(className, total.failed ? "NO_TOTAL" : "LOADING", name);
+
+    const spans = [this.span("", name)];
+    if (this.config.showValue) spans.push(this.span("bright", this.money(total.current, currency)));
+    return this.row(className, spans, total, currency, positions.flatMap((stock) => this.sources(stock, currency)));
+  },
+
+  messageRow(className, message, name) {
+    const element = this.line(className);
+    element.append(this.line("dimmed small", this.translate(message, { name })));
     return element;
   },
 
-  resultElement({ value, ratio }, currency, showValue, showRatio) {
+  row(className, spans, result, currency, sources) {
+    const element = this.line(className);
+    if (spans.length) {
+      const first = this.line("eodhdstocks-price");
+      first.append(...spans);
+      element.append(first);
+    }
+    if (result.value !== undefined && (this.config.showProfit || this.config.showPercentage)) {
+      element.append(this.resultElement(result, currency));
+    }
+    const outdated = this.outdatedText(sources);
+    if (outdated) element.append(this.line("dimmed xsmall", outdated));
+    return element;
+  },
+
+  resultElement({ value, ratio }, currency) {
     const parts = [];
-    if (showValue) parts.push(this.money(value, currency, true));
-    if (showRatio) {
+    if (this.config.showProfit) parts.push(this.money(value, currency, true));
+    if (this.config.showPercentage) {
       parts.push(this.format(ratio, { style: "percent", ...this.decimals(2), ...this.signed }));
     }
     const element = this.line("dimmed xsmall", `(${parts.join(" / ")})`);
@@ -145,6 +148,27 @@ Module.register("MMM-EODHDStocks", {
       element.classList.add(value > 0 ? "eodhdstocks-up" : "eodhdstocks-down");
     }
     return element;
+  },
+
+  /** Keys of the price and exchange rates that are used to show a stock in a currency. */
+  sources(stock, currency) {
+    const listed = this.updates[stock.key].listing.currency;
+    const keys = [stock.key, this.conversion(listed, currency).key];
+    if (this.positions().includes(stock)) {
+      keys.push(this.conversion(stock.purchaseCurrency || listed, currency).key);
+    }
+    return keys.filter(Boolean);
+  },
+
+  /** Warning with the date of the oldest price, when the last update of a price failed. */
+  outdatedText(keys) {
+    const failed = keys.map((key) => this.updates[key]).filter((update) => update?.error);
+    if (!failed.length) return "";
+    const times = failed.map(({ quote }) => quote?.time).filter(Boolean);
+    const text = this.translate("OUTDATED");
+    if (!times.length) return text;
+    const date = new Intl.DateTimeFormat(this.locale(), { day: "numeric", month: "short" });
+    return `${text} (${date.format(Math.min(...times))})`;
   },
 
   totalEnabled() {
@@ -166,8 +190,15 @@ Module.register("MMM-EODHDStocks", {
     // London prices can be in pence
     const base = (currency) => (currency === "GBX" ? "GBP" : currency);
     const factor = (from === "GBX" ? 0.01 : 1) * (to === "GBX" ? 100 : 1);
-    const pair = `${base(from)}${base(to)}`;
-    return { key: base(from) === base(to) ? null : `${pair}@FOREX`, pair, factor };
+    const [source, target] = [base(from), base(to)];
+    if (source === target) return { key: null, factor };
+
+    // One fixed direction per pair, so the opposite rate never costs an extra call.
+    // The usual market order avoids tiny rates with few significant digits.
+    const rank = (currency) => (this.majors.indexOf(currency) + 1) || this.majors.length + 1;
+    const inverse = rank(source) > rank(target) || (rank(source) === rank(target) && source > target);
+    const pair = inverse ? `${target}${source}` : `${source}${target}`;
+    return { key: `${pair}@FOREX`, pair, factor, inverse };
   },
 
   requestRates() {
@@ -178,7 +209,7 @@ Module.register("MMM-EODHDStocks", {
       const isPosition = positions.includes(stock);
       // The display currency of a hidden stock is not used, so it needs no exchange rate
       const targets = this.isVisible(stock) ? [stock.currency || listed] : [];
-      if (isPosition && this.totalEnabled()) targets.push(this.config.totalCurrency);
+      if (isPosition && this.totalEnabled()) targets.push(this.totalCurrency);
       for (const target of targets) {
         this.requestRate(listed, target);
         if (isPosition) this.requestRate(stock.purchaseCurrency || listed, target);
@@ -188,8 +219,7 @@ Module.register("MMM-EODHDStocks", {
 
   requestRate(from, to) {
     const { key, pair } = this.conversion(from, to);
-    // The opposite rate is just as good and saves a call
-    if (!key || this.requestedRates.has(key) || this.requestedRates.has(this.conversion(to, from).key)) return;
+    if (!key || this.requestedRates.has(key)) return;
     this.requestedRates.add(key);
     // The symbol is known, so this takes no lookup. One rate per day is accurate enough.
     this.register([{ key, isin: pair, exchange: "FOREX", symbol: `${pair}.FOREX`, updatesPerDay: 1 }]);
@@ -197,13 +227,11 @@ Module.register("MMM-EODHDStocks", {
 
   /** Converted amount as { value }, or { failed } while the exchange rate is not known. */
   convert(amount, from, to) {
-    const { key, factor } = this.conversion(from, to);
+    const { key, factor, inverse } = this.conversion(from, to);
     if (!key) return { value: amount * factor };
     const { quote, error } = this.updates[key] ?? {};
-    if (quote) return { value: amount * quote.price * factor };
-    const opposite = this.updates[this.conversion(to, from).key]?.quote;
-    if (opposite) return { value: (amount / opposite.price) * factor };
-    return { failed: Boolean(error || this.updates[this.conversion(to, from).key]?.error) };
+    if (!quote) return { failed: Boolean(error) };
+    return { value: amount * factor * (inverse ? 1 / quote.price : quote.price) };
   },
 
   /** Current price as { value }, or { failed } while it is not known. */
@@ -229,6 +257,8 @@ Module.register("MMM-EODHDStocks", {
     return { value, ratio: value / invested, current: invested + value };
   },
 
+  majors: ["EUR", "GBP", "AUD", "NZD", "USD", "CAD", "CHF", "JPY"],
+
   signed: { signDisplay: "exceptZero" },
 
   decimals(minimum, maximum = minimum) {
@@ -246,19 +276,24 @@ Module.register("MMM-EODHDStocks", {
     }
   },
 
-  format(value, options) {
-    return new Intl.NumberFormat(config.locale || config.language, options).format(value);
+  locale() {
+    return config.locale || config.language;
   },
 
-  line(className, text = "") {
-    const element = document.createElement("div");
-    element.className = className;
-    element.textContent = text;
-    return element;
+  format(value, options) {
+    return new Intl.NumberFormat(this.locale(), options).format(value);
+  },
+
+  line(className, text) {
+    return this.element("div", className, text);
   },
 
   span(className, text) {
-    const element = document.createElement("span");
+    return this.element("span", className, text);
+  },
+
+  element(tag, className, text = "") {
+    const element = document.createElement(tag);
     element.className = className;
     element.textContent = text;
     return element;

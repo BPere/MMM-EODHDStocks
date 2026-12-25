@@ -3,6 +3,7 @@
   "NO_DATA": "{name}: geen koers beschikbaar",
   "TOTAL": "Totaal",
   "NO_TOTAL": "{name}: niet beschikbaar, er ontbreekt een koers",
+  "OUTDATED": "Bijwerken mislukt, oude koers",
   "NO_API_KEY": "MMM-EODHDStocks: apiKey ontbreekt in de config",
   "NO_STOCKS": "MMM-EODHDStocks: geen aandelen in de config"
 }

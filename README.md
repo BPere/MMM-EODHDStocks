@@ -9,7 +9,13 @@ Apple Inc. $345.67
 
 ## Installation
 
-Put this folder in the `modules` folder of your MagicMirror. There are no dependencies to install.
+In the `modules` folder of your MagicMirror:
+
+```bash
+git clone https://github.com/BPere/MMM-EODHDWizard.git MMM-EODHDStocks
+```
+
+The folder must be called `MMM-EODHDStocks`, which is not the name of the repository. There are no dependencies to install.
 
 ## Configuration
 
@@ -28,11 +34,29 @@ Put this folder in the `modules` folder of your MagicMirror. There are no depend
 }
 ```
 
+### Keep your API key out of the browser
+
+MagicMirror sends the configuration of its modules to the browser. Anyone who can open your mirror can read an API key that is written directly in `config.js`. Recent versions of MagicMirror (checked with 2.38) can keep it on the server. Put the key in `config/config.env`:
+
+```
+SECRET_EODHD_API_KEY=your-key
+```
+
+and refer to it in `config.js`:
+
+```js
+apiKey: "${SECRET_EODHD_API_KEY}",
+```
+
+The name must start with `SECRET_`. This does not work when `cors` is set to `allowAll`.
+
+### Options
+
 | Option           | Description | Default |
 |------------------|-------------|---------|
 | `apiKey`         | **Required.** Your EODHD API key. | |
 | `stocks`         | **Required.** The list of stocks, see below. | `[]` |
-| `updatesPerDay`  | How many times per day each price is retrieved. | `4` (every 6 hours) |
+| `updatesPerDay`  | How many times per day each price is retrieved, at most 96. | `4` (every 6 hours) |
 | `showStocks`     | Show the lines of the stocks. Set to `false` to only show the total. | `true` |
 | `showName`       | Show the name of the stock. | `true` |
 | `showPrice`      | Show the current price. | `true` |
@@ -85,14 +109,19 @@ Stocks that are hidden with `showStocks` or `show` still count in the total, and
 - Each exchange rate that is needed, for `currency`, `purchaseCurrency` or the total, costs 1 extra call per day.
 - The free EODHD plan has 20 calls per day, enough for 4 stocks at 4 updates per day with some room for exchange rates and lookups. Prices are delayed by 15 to 20 minutes.
 - Only the latest price of each stock is kept, in `cache.json`. After a restart the module shows that price at once and waits until the next update is due. Restarting or reloading does not cause extra calls.
-- Failed requests also wait for the next update. Only when EODHD can not be reached at all does the module retry sooner, first after 1 minute and then less and less often.
+- Failed requests also wait for the next update. Only when EODHD can not be reached or the connection drops does the module retry sooner, first after 1 minute and then less and less often.
+- When EODHD no longer knows a symbol, each next update looks it up again, for 1 extra call, until it is found.
 
 European funds (`EUFUND`) have one price per day, so `updatesPerDay: 1` is enough for those.
 
-When a price does not show, the MagicMirror log has the reason. Delete `cache.json` and restart to force an update.
+When an update fails, the last known price stays, with a warning and its date below it. The MagicMirror log has the reason. Delete `cache.json` and restart to force an update.
 
 ## Development
 
 ```bash
+npm install
+npm run lint
 npm test
 ```
+
+Only the linter needs `npm install`. The tests run without it.

@@ -5,8 +5,13 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const REQUEST_TIMEOUT = 15 * 1000;
+const DEFAULT_UPDATES_PER_DAY = 4;
+// Prices are delayed by 15 minutes or more, so asking more often is a waste of calls
+const MAX_UPDATES_PER_DAY = 96;
 
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+const isText = (value) => typeof value === "string" && value.length > 0 && value.length <= 100;
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Fetches quotes from EODHD and remembers the latest one per stock on disk.
@@ -25,9 +30,22 @@ class StockService {
   }
 
   /** Called on every (re)load of a browser, so it must not fetch by itself. */
-  register({ apiKey, stocks }) {
-    for (const { key, isin, exchange, symbol, updatesPerDay } of stocks) {
-      const interval = DAY / updatesPerDay;
+  register(payload) {
+    // This comes from a browser, so do not trust it
+    if (!isText(payload?.apiKey) || !Array.isArray(payload.stocks)) {
+      this.log.warn("MMM-EODHDStocks: invalid registration ignored");
+      return;
+    }
+    const { apiKey } = payload;
+    for (const item of payload.stocks) {
+      if (!isText(item?.key) || !isText(item.isin)) {
+        this.log.warn("MMM-EODHDStocks: invalid stock ignored");
+        continue;
+      }
+      const { key, isin, updatesPerDay } = item;
+      const exchange = isText(item.exchange) ? item.exchange : "";
+      const symbol = isText(item.symbol) ? item.symbol : undefined;
+      const interval = DAY / this.validRate(key, updatesPerDay);
       const stock = this.stocks.get(key) ?? { key, isin, exchange, symbol, interval, busy: false };
       stock.apiKey = apiKey;
       // The same stock can be shown by several module instances
@@ -37,6 +55,13 @@ class StockService {
       this.publish(stock);
       if (!stock.busy) this.schedule(stock);
     }
+  }
+
+  validRate(key, value) {
+    if (isNumber(value) && value > 0 && value <= MAX_UPDATES_PER_DAY) return value;
+    const rate = value > MAX_UPDATES_PER_DAY ? MAX_UPDATES_PER_DAY : DEFAULT_UPDATES_PER_DAY;
+    this.log.warn(`MMM-EODHDStocks: ${key}: updatesPerDay must be a number above 0 and at most ${MAX_UPDATES_PER_DAY}, using ${rate}`);
+    return rate;
   }
 
   stop() {
@@ -82,8 +107,12 @@ class StockService {
     this.saveCache();
 
     try {
-      if (!entry.listing) {
-        entry.listing = stock.symbol ? { symbol: stock.symbol } : await this.findListing(stock);
+      if (!entry.listing || entry.symbolRejected) {
+        const listing = stock.symbol ? { symbol: stock.symbol } : await this.findListing(stock);
+        // The old price must not show in the currency of another listing
+        if (entry.listing?.currency !== listing.currency) delete entry.quote;
+        entry.listing = listing;
+        delete entry.symbolRejected;
         this.saveCache();
       }
       entry.quote = await this.getQuote(entry.listing.symbol, stock.apiKey);
@@ -95,6 +124,8 @@ class StockService {
       entry.retryable = Boolean(error.retryable);
       entry.error = error.message;
       entry.keyRejected = error.status === 401;
+      // The ticker may have changed, so look it up again with the next update
+      if (error.status === 404) entry.symbolRejected = true;
       this.log.error(`MMM-EODHDStocks: ${stock.key}: ${error.message}`);
     }
 
@@ -139,7 +170,8 @@ class StockService {
     const days = await this.request(`eod/${encodeURIComponent(symbol)}`, apiKey, { from, order: "d" });
     const latest = Array.isArray(days) ? days.find((day) => isNumber(day.close)) : undefined;
     if (!latest) throw new Error(`no price for ${symbol}`);
-    return { price: latest.close, time: Date.parse(latest.date) };
+    // Noon, so it is the same date in nearly every time zone
+    return { price: latest.close, time: Date.parse(`${latest.date}T12:00:00Z`) };
   }
 
   async request(endpoint, apiKey, params = {}) {
@@ -149,11 +181,13 @@ class StockService {
       response = await this.fetch(`${API}/${endpoint}?${query}`, {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT)
       });
+      if (response.ok) return await response.json();
     } catch (error) {
-      // No answer, for example because Wi-Fi is not up yet: worth a quick retry
-      throw Object.assign(new Error(`EODHD unreachable (${error.message})`), { retryable: true });
+      if (error instanceof SyntaxError) throw new Error("EODHD sent an answer that is not JSON", { cause: error });
+      // No (complete) answer, for example because Wi-Fi is not up yet: worth a quick retry
+      const reason = [error.message, error.cause?.message || error.cause?.code].filter(Boolean).join(": ");
+      throw Object.assign(new Error(`EODHD unreachable (${reason})`, { cause: error }), { retryable: true });
     }
-    if (response.ok) return response.json();
 
     const reasons = {
       401: "API key is not valid",
@@ -166,16 +200,20 @@ class StockService {
   }
 
   loadCache() {
+    // Without prototype, so no key can touch Object.prototype
+    const cache = Object.create(null);
     try {
-      const cache = JSON.parse(fs.readFileSync(this.cacheFile, "utf8"));
-      if (!cache || typeof cache !== "object") return {};
-      // The key was probably corrected before this restart, so try again at once
-      for (const entry of Object.values(cache)) if (entry.keyRejected) delete entry.attemptedAt;
-      return cache;
+      const stored = JSON.parse(fs.readFileSync(this.cacheFile, "utf8"));
+      for (const [key, entry] of Object.entries(isObject(stored) ? stored : {})) {
+        if (!isObject(entry)) continue;
+        // The key was probably corrected before this restart, so try again at once
+        if (entry.keyRejected) delete entry.attemptedAt;
+        cache[key] = entry;
+      }
     } catch (error) {
       if (error.code !== "ENOENT") this.log.error(`MMM-EODHDStocks: cache ignored: ${error.message}`);
-      return {};
     }
+    return cache;
   }
 
   saveCache() {

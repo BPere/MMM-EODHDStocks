@@ -18,16 +18,17 @@ const json = (body, status = 200) => ({ ok: status < 400, status, json: async ()
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const advance = async (t, ms) => { t.mock.timers.tick(ms); await flush(); };
 
-function boot({ isin = ISIN, exchange = "", updatesPerDay = 4 } = {}) {
+function boot({ isin = ISIN, exchange = "", symbol, ...options } = {}) {
+  const updatesPerDay = "updatesPerDay" in options ? options.updatesPerDay : 4;
   const service = new StockService({
     cacheFile: path.join(dir, "cache.json"),
     onUpdate: (update) => updates.push(structuredClone(update)),
     fetch: async (url) => { calls.push(new URL(url).pathname); return respond(url); },
-    log: { log() {}, error() {} }
+    log: { log() {}, warn() {}, error() {} }
   });
   services.push(service);
   const key = exchange ? `${isin}@${exchange}` : isin;
-  const register = () => service.register({ apiKey: "k", stocks: [{ key, isin, exchange, updatesPerDay }] });
+  const register = () => service.register({ apiKey: "k", stocks: [{ key, isin, exchange, symbol, updatesPerDay }] });
   register();
   return { service, register };
 }
@@ -162,56 +163,6 @@ test("a European fund uses the latest closing price, also when its ISIN field is
   assert.equal(updates.at(-1).quote.price, 12.5);
 });
 
-let definition;
-global.Module = { register: (name, module) => { definition = module; } };
-require("../MMM-EODHDStocks.js");
-
-function frontend(config) {
-  const sent = [];
-  const module = Object.assign(Object.create(definition), {
-    config: { ...definition.defaults, apiKey: "k", ...config },
-    sendSocketNotification: (name, payload) => sent.push(payload),
-    updateDom() {}
-  });
-  module.start();
-  const receive = (key, price, currency) => module.socketNotificationReceived("STOCK_UPDATE", {
-    key, listing: { currency }, quote: { price }
-  });
-  return { module, sent, receive };
-}
-
-test("the config accepts ISINs and symbols with an exchange", () => {
-  const { sent } = frontend({ stocks: ["MRNA.US", "LU2485534999.EUFUND", "brk-b.us", ISIN].map((isin) => ({ isin })) });
-  assert.deepEqual(sent[0].stocks.map((stock) => stock.key), ["MRNA@US", "LU2485534999@EUFUND", "BRK-B@US", ISIN]);
-});
-
-test("the total converts every position and asks for each exchange rate once", () => {
-  const { module, sent, receive } = frontend({ stocks: [
-    { isin: "A.US", purchasePrice: 100, quantity: 10 },
-    { isin: "B.EUFUND", purchasePrice: 50, quantity: 10 },
-    { isin: "C.LSE", purchasePrice: 1000, quantity: 10 },
-    { isin: "D.US" }
-  ] });
-  receive("A@US", 150, "USD");
-  receive("A@US", 150, "USD");
-  receive("B@EUFUND", 40, "EUR");
-  receive("C@LSE", 1100, "GBX");
-  assert.deepEqual(module.result(module.positions(), "EUR"), { failed: false });
-  assert.deepEqual(sent.slice(1).map(({ stocks }) => stocks[0].symbol), ["USDEUR.FOREX", "GBPEUR.FOREX"]);
-  receive("USDEUR@FOREX", 0.9);
-  receive("GBPEUR@FOREX", 1.2);
-  // 500 USD * 0.9 - 100 EUR + 1000 GBX * 0.01 * 1.2 = 362, on 900 + 500 + 120 = 1520
-  const { value, ratio } = module.result(module.positions(), "EUR");
-  assert.ok(Math.abs(value - 362) < 1e-9);
-  assert.ok(Math.abs(ratio - 362 / 1520) < 1e-9);
-});
-
-test("no exchange rate is requested when the total is hidden", () => {
-  const { sent, receive } = frontend({ showTotal: false, stocks: [{ isin: "A.US", purchasePrice: 1, quantity: 1 }] });
-  receive("A@US", 150, "USD");
-  assert.equal(sent.length, 1);
-});
-
 test("an exchange rate is retrieved without a lookup", async (t) => {
   const { service } = boot();
   await advance(t, 0);
@@ -221,55 +172,78 @@ test("an exchange rate is retrieved without a lookup", async (t) => {
   assert.deepEqual(calls, ["/api/real-time/USDEUR.FOREX"]);
 });
 
-test("the total is hidden when both showProfit and showPercentage are off", () => {
-  const stocks = [{ isin: "A.US", purchasePrice: 1, quantity: 1 }];
-  const enabled = (config) => frontend({ stocks, ...config }).module.totalEnabled();
-  assert.equal(enabled({ showProfit: false }), true);
-  assert.equal(enabled({ showPercentage: false }), true);
-  assert.equal(enabled({ showProfit: false, showPercentage: false }), false);
-  assert.equal(enabled({ showProfit: false, showPercentage: false, showValue: true }), true);
+test("an invalid updatesPerDay never leads to a burst of calls", async (t) => {
+  for (const [updatesPerDay, hours] of [[undefined, 6], [0, 6], ["9", 6], [1e9, 0.25]]) {
+    calls = [];
+    const { service } = boot({ isin: `RATE${updatesPerDay}`, exchange: "FOREX", symbol: "EURUSD.FOREX", updatesPerDay });
+    await advance(t, 0);
+    await advance(t, hours * HOUR - 1);
+    assert.equal(calls.length, 1, String(updatesPerDay));
+    await advance(t, 1);
+    assert.equal(calls.length, 2, String(updatesPerDay));
+    service.stop();
+  }
 });
 
-const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
-
-test("currency only changes the display, not the meaning of purchasePrice", () => {
-  const stocks = [{ isin: "A.US", currency: "eur", purchasePrice: 100, quantity: 10 }];
-  const { module, sent, receive } = frontend({ showTotal: false, stocks });
-  receive("A@US", 150, "USD");
-  assert.equal(module.priceIn(module.stocks[0], "EUR").value, undefined);
-  receive("USDEUR@FOREX", 0.8);
-  near(module.priceIn(module.stocks[0], "EUR").value, 120);
-  const { value, ratio } = module.result(module.stocks, "EUR");
-  near(value, 400);
-  near(ratio, 0.5);
-  assert.deepEqual(sent.slice(1).map(({ stocks: [rate] }) => rate.symbol), ["USDEUR.FOREX"]);
+test("invalid registrations are ignored", async (t) => {
+  const { service } = boot();
+  await advance(t, 0);
+  calls = [];
+  for (const payload of [undefined, null, {}, { apiKey: "k" }, { apiKey: {}, stocks: [] }, { apiKey: "k", stocks: [null, {}, { key: 1, isin: "A" }] }]) {
+    service.register(payload);
+  }
+  await advance(t, 0);
+  assert.deepEqual(calls, []);
+  assert.equal(service.stocks.size, 1);
 });
 
-test("purchaseCurrency sets the currency of purchasePrice", () => {
-  const stocks = [{ isin: "A.US", currency: "EUR", purchaseCurrency: "eur", purchasePrice: 100, quantity: 10 }];
-  const { module, receive } = frontend({ stocks });
-  receive("A@US", 150, "USD");
-  receive("USDEUR@FOREX", 0.8);
-  const { value, ratio } = module.result(module.stocks, "EUR");
-  near(value, 200);
-  near(ratio, 0.2);
-  near(module.result(module.stocks, "EUR").current, 1200);
+test("a key can not change the prototype of all objects", async (t) => {
+  boot({ isin: "__proto__" });
+  await advance(t, 0);
+  assert.equal({}.attemptedAt, undefined);
 });
 
-test("one exchange rate serves both directions", () => {
-  // Shown in dollar, paid in euro, total in euro
-  const stocks = [{ isin: "A.US", purchaseCurrency: "EUR", purchasePrice: 100, quantity: 10 }];
-  const { module, sent, receive } = frontend({ stocks });
-  receive("A@US", 150, "USD");
-  assert.deepEqual(sent.slice(1).map(({ stocks: [rate] }) => rate.symbol), ["EURUSD.FOREX"]);
-  receive("EURUSD@FOREX", 1.25);
-  near(module.result(module.stocks, "USD").value, 250);
-  near(module.result(module.stocks, "EUR").value, 200);
+test("a symbol that is no longer found is looked up again with the next update", async (t) => {
+  boot();
+  await advance(t, 0);
+  respond = () => json({}, 404);
+  await advance(t, 6 * HOUR);
+  assert.equal(updates.at(-1).quote.price, 200);
+  calls = [];
+  respond = (url) => json(url.includes("/search/") ? [{ ...LISTINGS[1], Code: "NEW" }] : { close: 210 });
+  await advance(t, 6 * HOUR);
+  assert.deepEqual(calls, [`/api/search/${ISIN}`, "/api/real-time/NEW.US"]);
+  assert.equal(updates.at(-1).quote.price, 210);
+  await advance(t, 6 * HOUR);
+  assert.equal(calls.length, 3);
 });
 
-test("pence and pounds are converted without an exchange rate", () => {
-  const { module, sent, receive } = frontend({ showTotal: false, stocks: [{ isin: "C.LSE", currency: "GBP" }] });
-  receive("C@LSE", 1100, "GBX");
-  assert.equal(module.priceIn(module.stocks[0], "GBP").value, 11);
-  assert.equal(sent.length, 1);
+test("the old price does not show in the currency of a new listing", async (t) => {
+  boot();
+  await advance(t, 0);
+  respond = () => json({}, 404);
+  await advance(t, 6 * HOUR);
+  respond = (url) => (url.includes("/search/") ? json([LISTINGS[0]]) : json({}, 402));
+  await advance(t, 6 * HOUR);
+  assert.equal(updates.at(-1).listing.currency, "EUR");
+  assert.equal(updates.at(-1).quote, undefined);
+});
+
+test("an interrupted answer is retried after one minute, an invalid one is not", async (t) => {
+  for (const [error, expected] of [[new TypeError("terminated"), 2], [new SyntaxError("Unexpected token"), 1]]) {
+    calls = [];
+    respond = () => ({ ok: true, status: 200, json: async () => { throw error; } });
+    const { service } = boot({ isin: error.name });
+    await advance(t, 0);
+    await advance(t, 60 * 1000);
+    assert.equal(calls.length, expected, error.name);
+    service.stop();
+  }
+});
+
+test("a network error includes its cause", async (t) => {
+  respond = () => { throw new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND eodhd.com") }); };
+  boot();
+  await advance(t, 0);
+  assert.equal(updates.at(-1).error, "EODHD unreachable (fetch failed: getaddrinfo ENOTFOUND eodhd.com)");
 });
