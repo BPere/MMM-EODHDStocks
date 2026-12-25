@@ -1,0 +1,8 @@
+{
+  "LOADING": "Loading {name} …",
+  "NO_DATA": "{name}: no price available",
+  "TOTAL": "Total",
+  "NO_TOTAL": "{name}: not available, a price is missing",
+  "NO_API_KEY": "MMM-EODHDStocks: apiKey is missing in the config",
+  "NO_STOCKS": "MMM-EODHDStocks: no stocks in the config"
+}

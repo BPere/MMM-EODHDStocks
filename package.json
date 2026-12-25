@@ -1,0 +1,11 @@
+{
+  "name": "mmm-eodhdstocks",
+  "version": "1.0.0",
+  "description": "MagicMirror² module that shows stock prices by ISIN and the profit or loss on your position, using EODHD.",
+  "keywords": ["MagicMirror", "module", "stocks", "ISIN", "EODHD"],
+  "author": "Bart Peremans",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test" }
+}

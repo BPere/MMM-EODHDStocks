@@ -1,0 +1,20 @@
+.MMM-EODHDStocks .eodhdstocks-stock + .eodhdstocks-stock {
+  margin-top: 12px;
+}
+
+.MMM-EODHDStocks .eodhdstocks-price span + span {
+  margin-left: 0.4em;
+}
+
+.MMM-EODHDStocks .eodhdstocks-up {
+  color: #a3ea80;
+}
+
+.MMM-EODHDStocks .eodhdstocks-down {
+  color: #ff8e99;
+}
+
+.MMM-EODHDStocks .eodhdstocks-stock + .eodhdstocks-total {
+  padding-top: 8px;
+  border-top: 1px solid #444;
+}
