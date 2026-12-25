@@ -36,7 +36,7 @@ There are no dependencies to install.
 
 ### Keep your API key out of the browser
 
-MagicMirror sends the configuration of its modules to the browser. Anyone who can open your mirror can read an API key that is written directly in `config.js`. Recent versions of MagicMirror (checked with 2.38) can keep it on the server. Put the key in `config/config.env`:
+MagicMirror sends the configuration of its modules to the browser. Anyone who can open your mirror can read an API key that is written directly in `config.js`. Recent versions of MagicMirror can keep it on the server. Put the key in `config/config.env`:
 
 ```
 SECRET_EODHD_API_KEY=your-key
