@@ -12,10 +12,10 @@ Apple Inc. $345.67
 In the `modules` folder of your MagicMirror:
 
 ```bash
-git clone https://github.com/BPere/MMM-EODHDWizard.git MMM-EODHDStocks
+git clone https://github.com/BPere/MMM-EODHDStocks.git
 ```
 
-The folder must be called `MMM-EODHDStocks`, which is not the name of the repository. There are no dependencies to install.
+There are no dependencies to install.
 
 ## Configuration
 
