@@ -33,12 +33,14 @@ Put this folder in the `modules` folder of your MagicMirror. There are no depend
 | `apiKey`         | **Required.** Your EODHD API key. | |
 | `stocks`         | **Required.** The list of stocks, see below. | `[]` |
 | `updatesPerDay`  | How many times per day each price is retrieved. | `4` (every 6 hours) |
+| `showStocks`     | Show the lines of the stocks. Set to `false` to only show the total. | `true` |
 | `showName`       | Show the name of the stock. | `true` |
 | `showPrice`      | Show the current price. | `true` |
 | `showValue`      | Show the current value (price × `quantity`) next to the price, and the total value next to the total. | `false` |
 | `showProfit`     | Show the profit or loss as an amount of money, per stock and in the total. | `true` |
 | `showPercentage` | Show the profit or loss as a percentage, per stock and in the total. | `true` |
 | `showTotal`      | Show the total of all positions below the stocks. | `true` |
+| `totalName`      | Your own label for the total. Default: "Total" in the language of your MagicMirror. | `""` |
 | `totalCurrency`  | Currency of the total. | `"EUR"` |
 | `colorized`      | Show profit in green and loss in red. | `true` |
 
@@ -53,6 +55,7 @@ Options per stock:
 | `purchasePrice` | What you paid **per share**. |
 | `purchaseCurrency` | Currency of `purchasePrice`. Default: the currency of the exchange. |
 | `quantity`      | How many shares you have. |
+| `show`          | Overrides the general `showStocks` for this stock: `false` hides its line, `true` shows it. |
 | `updatesPerDay` | Overrides the general `updatesPerDay` for this stock. |
 
 The profit or loss only shows when both `purchasePrice` and `quantity` are set.
@@ -69,6 +72,12 @@ All conversions use the current exchange rate.
 ### Total
 
 The total covers all stocks with a `purchasePrice` and `quantity`. Positions in another currency are converted to `totalCurrency`. The total only shows when all prices are known.
+
+Stocks that are hidden with `showStocks` or `show` still count in the total, and their prices are still retrieved. To hide one stock:
+
+```js
+{ isin: "US0378331005", purchasePrice: 250, quantity: 10, show: false }
+```
 
 ## API calls
 

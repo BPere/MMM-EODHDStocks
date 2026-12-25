@@ -5,12 +5,14 @@ Module.register("MMM-EODHDStocks", {
     apiKey: "",
     updatesPerDay: 4,
     stocks: [],
+    showStocks: true,
     showName: true,
     showPrice: true,
     showValue: false,
     showProfit: true,
     showPercentage: true,
     showTotal: true,
+    totalName: "",
     totalCurrency: "EUR",
     colorized: true
   },
@@ -70,7 +72,7 @@ Module.register("MMM-EODHDStocks", {
     } else if (!this.stocks.length) {
       wrapper.append(this.line("dimmed small", this.translate("NO_STOCKS")));
     } else {
-      wrapper.append(...this.stocks.map((stock) => this.stockElement(stock)));
+      wrapper.append(...this.stocks.filter((stock) => this.isVisible(stock)).map((stock) => this.stockElement(stock)));
       const total = this.totalElement();
       if (total) wrapper.append(total);
     }
@@ -113,7 +115,7 @@ Module.register("MMM-EODHDStocks", {
     const { showValue, showProfit, showPercentage, totalCurrency } = this.config;
     if (!this.totalEnabled() || !this.positions().length) return null;
 
-    const name = this.translate("TOTAL");
+    const name = this.config.totalName || this.translate("TOTAL");
     const element = this.line("eodhdstocks-stock eodhdstocks-total");
     const total = this.result(this.positions(), totalCurrency);
     // A total without all positions would be misleading
@@ -150,6 +152,11 @@ Module.register("MMM-EODHDStocks", {
     return showTotal && (showValue || showProfit || showPercentage);
   },
 
+  /** Only about the line of the stock itself: hidden stocks still count in the total. */
+  isVisible(stock) {
+    return stock.show ?? this.config.showStocks;
+  },
+
   positions() {
     return this.stocks.filter(({ purchasePrice, quantity }) => purchasePrice > 0 && quantity > 0);
   },
@@ -169,7 +176,8 @@ Module.register("MMM-EODHDStocks", {
       const listed = this.updates[stock.key]?.listing?.currency;
       if (!listed) continue;
       const isPosition = positions.includes(stock);
-      const targets = [stock.currency || listed];
+      // The display currency of a hidden stock is not used, so it needs no exchange rate
+      const targets = this.isVisible(stock) ? [stock.currency || listed] : [];
       if (isPosition && this.totalEnabled()) targets.push(this.config.totalCurrency);
       for (const target of targets) {
         this.requestRate(listed, target);
